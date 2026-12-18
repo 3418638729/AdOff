@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -192,4 +193,10 @@ def resolves(adb: Path, serial: str, domain: str) -> bool:
     """域名能否解析成功。被拦截时返回 False。"""
     result = run(adb, "shell", "ping", "-c", "1", "-W", "1", domain, serial=serial, check=False)
     combined = result.stdout + result.stderr
-    return "unknown host" not in combined.lower() and "bad address" not in combined.lower()
+    if re.search(r"\(\s*(?:0\.0\.0\.0|127\.0\.0\.1|::1?)\s*\)", combined):
+        return False
+    if "unknown host" in combined.lower() or "bad address" in combined.lower():
+        return False
+    if not re.search(r"^PING\s", combined, re.MULTILINE):
+        raise AdbError(f"无法判断 {domain} 的解析结果：{combined.strip()}")
+    return True

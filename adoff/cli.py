@@ -78,9 +78,9 @@ def cmd_check(adb: Path, args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- 去广告主流程
 
 
-def _prepare_hosts(force: bool) -> tuple[Path, int]:
+def _prepare_hosts(force: bool, extended: bool) -> tuple[Path, int]:
     ui.step("生成 hosts 规则")
-    path, count = hosts.build(force_download=force)
+    path, count = hosts.build(force_download=force, extended=extended)
     ui.ok(f"共 {count:,} 条规则 → {path}")
     return path, count
 
@@ -131,6 +131,9 @@ def _handle_suspend(adb: Path, serial: str, profile: profiles.Profile) -> None:
 def _report_verify(result: dict[str, object]) -> bool:
     blocked = int(result["blocked"])
     total = int(result["total"])
+    if not result["control"]:
+        ui.warn("对照域名解析异常，无法判断拦截效果")
+        return False
     if not result["tunnel"]:
         ui.fail("VPN 隧道未建立（没有 tun0）")
         ui.info("打开 AdAway 后重新运行；清理后台会把 AdAway 的 VPN 断开")
@@ -154,7 +157,7 @@ def cmd_block(adb: Path, args: argparse.Namespace) -> int:
     for note in profile.notes:
         ui.info(f"· {note}")
 
-    local_hosts, count = _prepare_hosts(force=args.refresh)
+    local_hosts, count = _prepare_hosts(force=args.refresh, extended=args.extended)
     _push_hosts(adb, device.serial, local_hosts)
     _ensure_adaway(adb, device.serial)
     adaway.keep_alive(adb, device.serial)
@@ -272,10 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adb", help="adb 可执行文件路径")
     parser.add_argument("--serial", help="设备序列号（连了多台手机时必填）")
     parser.add_argument("--model", help="手机型号，例如 Redmi K70")
+    parser.add_argument("--extended", action="store_true", help="合并 AdAway 移动广告和分析域名")
     parser.add_argument("--refresh", action="store_true", help="强制重新下载广告域名库")
     parser.add_argument("--install-adb", action="store_true", help="自动下载 Android platform-tools")
 
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("rules", help="仅生成本地 hosts 文件，无需连接手机")
     sub.add_parser("check", help="只读检查：adb、设备、匹配到的配置")
     sub.add_parser("block", help="完整去广告流程")
     sub.add_parser("verify", help="检查广告域名是否真的被拦截")
@@ -288,6 +293,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "rules":
+            path, _ = _prepare_hosts(args.refresh, args.extended)
+            ui.ok(str(path))
+            return 0
+
         if args.install_adb:
             adb = install_platform_tools()
             ui.ok(f"adb 已就绪：{adb}")

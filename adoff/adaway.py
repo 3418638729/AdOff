@@ -90,6 +90,9 @@ def verify(adb: Path, serial: str) -> dict[str, object]:
     results: dict[str, object] = {}
     results["process"] = is_installed(adb, serial)
     results["tunnel"] = adbkit.has_tun(adb, serial)
+    results["control"] = adbkit.resolves(adb, serial, "www.baidu.com")
+    if not results["control"]:
+        return dict(results, domains={}, blocked=0, total=len(TEST_DOMAINS))
     domains = {domain: adbkit.resolves(adb, serial, domain) for domain in TEST_DOMAINS}
     results["domains"] = domains
     results["blocked"] = sum(1 for resolved in domains.values() if not resolved)

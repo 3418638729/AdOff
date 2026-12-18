@@ -7,6 +7,8 @@ AdAway 只接受标准 hosts 格式（每行 `0.0.0.0 域名`），
 from __future__ import annotations
 
 import re
+import time
+import warnings
 import urllib.request
 from datetime import date
 from pathlib import Path
@@ -39,59 +41,60 @@ def _download(url: str) -> str:
         return response.read().decode("utf-8", errors="replace")
 
 
-def download_source(force: bool = False) -> Path:
-    """下载 anti-AD 域名库到本地缓存，已有缓存且未强制刷新时直接复用。"""
-    if CACHE_FILE.exists() and not force:
-        return CACHE_FILE
+MOBILE_URL = "https://raw.githubusercontent.com/AdAway/adaway.github.io/master/hosts.txt"
+MOBILE_CACHE = BUILD_DIR / "adaway.raw"
 
+
+def download_source(force: bool = False, *, mobile: bool = False) -> Path:
+    cache = MOBILE_CACHE if mobile else CACHE_FILE
+    urls = (MOBILE_URL,) if mobile else (ANTI_AD_URL, ANTI_AD_FALLBACK)
+    if cache.exists() and not force and time.time() - cache.stat().st_mtime < 86400:
+        return cache
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    last_error: Exception | None = None
-    for url in (ANTI_AD_URL, ANTI_AD_FALLBACK):
+    for url in urls:
         try:
             text = _download(url)
-            CACHE_FILE.write_text(text, encoding="utf-8")
-            return CACHE_FILE
-        except Exception as exc:  # 网络问题换下一个镜像
-            last_error = exc
-
-    if CACHE_FILE.exists():
-        return CACHE_FILE
-    raise HostsError(f"下载 anti-AD 名单失败：{last_error}") from last_error
+            # 拒绝错误页和明显截断的下载，保留上次可用的缓存。
+            if len(parse_domains(text)) < (1000 if mobile else 10000):
+                raise HostsError("有效规则过少")
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(cache)
+            return cache
+        except (OSError, HostsError) as exc:
+            error = exc
+    if cache.exists():
+        warnings.warn(f"{cache.name} 更新失败，继续使用缓存：{error}")
+        return cache
+    raise HostsError(f"下载 {cache.name} 失败：{error}") from error
 
 
 def read_extra_domains() -> list[str]:
-    """读取项目自带的手工补充域名（广告 SDK 核心域名）。"""
-    if not EXTRA_DOMAINS.exists():
-        return []
-    domains: list[str] = []
-    for line in EXTRA_DOMAINS.read_text(encoding="utf-8").splitlines():
-        value = line.strip()
-        if not value or value.startswith("#"):
-            continue
-        if DOMAIN_PATTERN.match(value):
-            domains.append(value)
-    return domains
+    return parse_domains(EXTRA_DOMAINS.read_text(encoding="utf-8")) if EXTRA_DOMAINS.exists() else []
 
 
 def parse_domains(text: str) -> list[str]:
-    """从 anti-AD 原始文本里取出合法域名，保持顺序并去重。"""
-    seen: set[str] = set()
-    domains: list[str] = []
+    """只接受纯域名和指向本机或空地址的 hosts 记录。"""
+    domains = {}
     for line in text.splitlines():
-        value = line.strip()
-        if not value or value.startswith(("#", "!", "[")):
+        parts = line.partition("#")[0].lower().split()
+        if not parts:
             continue
-        value = value.split()[0]
-        if not DOMAIN_PATTERN.match(value):
+        if parts[0] in {"0.0.0.0", "127.0.0.1", "::", "::1"}:
+            parts = parts[1:]
+        elif len(parts) != 1:
             continue
-        if value in seen:
-            continue
-        seen.add(value)
-        domains.append(value)
-    return domains
+        for value in parts:
+            name = value.removesuffix(".")
+            if len(name) > 253 or not DOMAIN_PATTERN.fullmatch(name):
+                continue
+            if all(0 < len(label) <= 63 and not label.startswith("-")
+                   and not label.endswith("-") for label in name.split(".")):
+                domains[name] = None
+    return list(domains)
 
 
-def build(force_download: bool = False) -> tuple[Path, int]:
+def build(force_download: bool = False, *, extended: bool = False) -> tuple[Path, int]:
     """生成 hosts 文件，返回（路径, 规则条数）。"""
     source = download_source(force=force_download)
     domains = parse_domains(source.read_text(encoding="utf-8", errors="replace"))
@@ -99,7 +102,14 @@ def build(force_download: bool = False) -> tuple[Path, int]:
         raise HostsError("anti-AD 名单解析出 0 条域名，文件可能已损坏，请加 --refresh 重试")
 
     extra = read_extra_domains()
-    merged = list(dict.fromkeys(domains + extra))
+    if extended:
+        mobile = download_source(force_download, mobile=True)
+        extra.extend(parse_domains(mobile.read_text(encoding="utf-8")))
+    allow_file = DATA_DIR / "allowlist.txt"
+    allowed = set(parse_domains(allow_file.read_text(encoding="utf-8"))) if allow_file.exists() else set()
+    merged = [d for d in dict.fromkeys(domains + extra) if d not in allowed]
+    if not merged:
+        raise HostsError("没有剩余规则，请检查放行名单")
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -108,6 +118,8 @@ def build(force_download: bool = False) -> tuple[Path, int]:
         f"# 来源：{ANTI_AD_URL}",
         f"# 规则数：{len(merged)}",
     ]
+    if extended:
+        lines.append(f"# AdAway contributors, CC BY 3.0 https://creativecommons.org/licenses/by/3.0/ 合并去重 {MOBILE_URL}")
     lines += [f"0.0.0.0 {domain}" for domain in merged]
     OUTPUT_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return OUTPUT_FILE, len(merged)

@@ -310,3 +310,11 @@ AdOff/
 ## 许可
 
 MIT
+
+## 开屏广告与增强名单
+
+运行 `python adoff.py --extended rules`，只生成 build/anti-ad.hosts。将文件复制到手机，在 AdAway 添加本地文件来源并应用。已经用过 AdOff 的用户可以替换原来的 .xlDownload/anti-ad.log 再应用。完整安装用 `python adoff.py --extended block`。
+
+增强模式合并 AdAway 官方名单（含部分分析服务），默认模式保留 anti-AD 和内置补充表。生成时超过 24 小时的缓存会尝试更新。误拦时在 data/allowlist.txt 每行填一个完整域名并重新生成，只影响本工具的输出，其他来源仍可拦截。可在 data/sdk-domains.txt 中补充确认只用于广告的域名。
+
+独立广告域名可以在下载前拦截。同域请求、内置素材、缓存和倒计时可能保留。测试时先应用规则，必要时只清除目标应用的缓存，再强行停止并多次冷启动，检查开屏和首页功能。不要清除应用数据。
